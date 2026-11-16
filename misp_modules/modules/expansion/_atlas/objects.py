@@ -16,6 +16,10 @@ RESULT_OBJECT_NAME = "ripe-atlas-result"
 # be modified, so the link starts at the result.
 RESULT_REFERENCE_RELATIONSHIP = "derived-from"
 
+# Relationship from a result object to the standard objects describing what
+# the probes saw, such as the dns-record of a DNS measurement.
+OBSERVED_RELATIONSHIP = "observed"
+
 # The object template is not part of misp-objects yet, so it travels with the
 # modules. The layout mirrors the misp-objects repository to keep both copies
 # in sync.
@@ -87,6 +91,12 @@ def build_result_object(msm_id, collection_status, measurement_status, collectio
         value = summary.get(relation.replace("-", "_"))
         if value is not None:
             result.add_attribute(relation, value=value)
+    if summary.get("responses_received") is not None:
+        result.add_attribute("responses-received", value=summary["responses_received"])
+    for count in summary.get("response_codes", []):
+        result.add_attribute("response-code", value=count)
+    for count in summary.get("extended_dns_errors", []):
+        result.add_attribute("extended-dns-error", value=count)
 
     raw = json.dumps(raw_results).encode()
     result.add_attribute(
@@ -96,3 +106,17 @@ def build_result_object(msm_id, collection_status, measurement_status, collectio
     )
 
     return result
+
+
+def build_dns_record_object(queried_domain, records):
+    """Return a dns-record object with every distinct record the probes got.
+
+    The records are not IDS indicators: they describe what the resolvers
+    answered, which may be shared infrastructure.
+    """
+    record = MISPObject("dns-record", standalone=False)
+    record.add_attribute("queried-domain", value=queried_domain, to_ids=False)
+    for relation, values in sorted(records.items()):
+        for value in values:
+            record.add_attribute(relation, value=value, to_ids=False)
+    return record

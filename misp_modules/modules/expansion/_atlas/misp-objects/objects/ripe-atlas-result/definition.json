@@ -6,6 +6,13 @@
       "misp-attribute": "datetime",
       "ui-priority": 1
     },
+    "extended-dns-error": {
+      "description": "DNS measurements only: Extended DNS Error codes (RFC 8914) returned by the resolvers, each with how many responses carried it, such as '15 Blocked: 3'. Resolvers use them to report filtering or blocking.",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "multiple": true,
+      "ui-priority": 1
+    },
     "msm-id": {
       "description": "RIPE Atlas measurement ID the results belong to.",
       "disable_correlation": true,
@@ -13,7 +20,7 @@
       "ui-priority": 1
     },
     "observed-ip": {
-      "description": "IP address of the target as seen by the probes (dst_addr in the results). Multiple when probes resolve the name to different addresses. Not an IDS indicator by default: it records what the probes reached, which may be shared infrastructure such as a CDN.",
+      "description": "IP addresses the probes reached (dst_addr) for ping, or got in A and AAAA answers for dns. Multiple when they differ across probes. Not an IDS indicator by default: it may be shared infrastructure such as a CDN.",
       "misp-attribute": "ip-dst",
       "multiple": true,
       "to_ids": false,
@@ -37,6 +44,19 @@
       "misp-attribute": "attachment",
       "ui-priority": 0
     },
+    "response-code": {
+      "description": "DNS measurements only: response codes received from the resolvers, each with how many responses had it, such as 'NOERROR: 20'. TIMEOUT counts resolvers that did not answer.",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "multiple": true,
+      "ui-priority": 1
+    },
+    "responses-received": {
+      "description": "DNS measurements only: responses received from the resolvers. A probe may query several resolvers, so this can be higher than the number of results.",
+      "disable_correlation": true,
+      "misp-attribute": "counter",
+      "ui-priority": 0
+    },
     "results-received": {
       "description": "Number of probe results received at collection time.",
       "disable_correlation": true,
@@ -44,19 +64,19 @@
       "ui-priority": 0
     },
     "rtt-max": {
-      "description": "Highest RTT in milliseconds across all probes (maximum of the per-probe maximums).",
+      "description": "Highest round-trip time in milliseconds: across all probes (maximum of the per-probe maximums) for ping, across all resolver responses for dns.",
       "disable_correlation": true,
       "misp-attribute": "float",
       "ui-priority": 0
     },
     "rtt-median": {
-      "description": "Median in milliseconds of the per-probe median RTTs.",
+      "description": "Median round-trip time in milliseconds: of the per-probe medians for ping, of all resolver responses for dns.",
       "disable_correlation": true,
       "misp-attribute": "float",
       "ui-priority": 0
     },
     "rtt-min": {
-      "description": "Lowest RTT in milliseconds across all probes (minimum of the per-probe minimums).",
+      "description": "Lowest round-trip time in milliseconds: across all probes (minimum of the per-probe minimums) for ping, across all resolver responses for dns.",
       "disable_correlation": true,
       "misp-attribute": "float",
       "ui-priority": 0
@@ -88,5 +108,5 @@
     "collection-time"
   ],
   "uuid": "3ce5f7d9-5a72-437b-998f-3d3158148377",
-  "version": 2
+  "version": 3
 }

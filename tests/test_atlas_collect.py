@@ -5,6 +5,10 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import dns.edns
+import dns.message
+import dns.rcode
+
 from misp_modules.modules.expansion import atlas_collect
 
 COLLECTOR = "misp_modules.modules.expansion._atlas.collector"
@@ -202,10 +206,9 @@ def test_unsupported_type_collects_nothing():
 
 def test_type_reported_by_the_api_wins_over_the_object():
     """A hand-made object may say ping for a dns measurement."""
-    metadata = _metadata(measurement_type="dns")
-    response, _, get_results = _run(_query(), metadata=metadata)
-    assert "Collecting dns measurements is not supported yet" in response["error"]
-    get_results.assert_not_called()
+    metadata = _real_metadata("238373292")
+    response, _, _ = _run(_query(), metadata=metadata, results=_real_results("238373292"))
+    assert "response-code" in _relations(_objects(response)["ripe-atlas-result"])
 
 
 def test_recurring_measurements_are_rejected():
@@ -249,3 +252,137 @@ def test_introspection_and_version():
     moduleinfo = atlas_collect.version()
     assert moduleinfo["config"] == atlas_collect.moduleconfig
     assert moduleinfo["module-type"] == ["expansion"]
+
+
+# DNS measurements. The fixtures are real public RIPE Atlas measurements:
+# 238373292 asks the resolvers of 10 probes for spiidicasino.com (A),
+# 206489401 asks Quad9 for a TXT name built per probe with macros, and
+# 238372721 asks an authoritative server from a single probe.
+
+
+def _real_results(msm_id):
+    return json.loads((Path(__file__).parent / f"results_{msm_id}.json").read_text())
+
+
+def _real_metadata(msm_id):
+    return json.loads((Path(__file__).parent / f"meta_{msm_id}.json").read_text())
+
+
+def _run_real(msm_id):
+    return _run(_query(), metadata=_real_metadata(msm_id), results=_real_results(msm_id))[0]
+
+
+def _objects(response):
+    objects = {}
+    for obj in response["results"]["Object"]:
+        assert obj["name"] not in objects
+        objects[obj["name"]] = obj
+    return objects
+
+
+def _values(obj, relation):
+    return sorted(attribute["value"] for attribute in _relations(obj).get(relation, []))
+
+
+def test_dns_with_the_probe_resolvers():
+    objects = _objects(_run_real("238373292"))
+    result = objects["ripe-atlas-result"]
+    assert _tag(result) == ['ripe-atlas:status="collected"']
+    assert int(_value(result, "results-received")) == 10
+    assert int(_value(result, "probes-reached-target")) == 10
+    # Each probe queries every resolver it has: 22 queries, 2 timed out.
+    assert int(_value(result, "responses-received")) == 20
+    assert _values(result, "response-code") == ["NOERROR: 20", "TIMEOUT: 2"]
+    assert _values(result, "observed-ip") == ["104.21.46.246", "172.67.169.136"]
+    assert "extended-dns-error" not in _relations(result)
+
+
+def test_dns_record_holds_every_distinct_answer():
+    objects = _objects(_run_real("238373292"))
+    record = objects["dns-record"]
+    assert _value(record, "queried-domain") == "spiidicasino.com"
+    assert _values(record, "a-record") == ["104.21.46.246", "172.67.169.136"]
+    assert all(attribute["to_ids"] is False for attribute in record["Attribute"])
+
+
+def test_result_references_the_dns_record():
+    objects = _objects(_run_real("238373292"))
+    references = {
+        reference["relationship_type"]: reference["referenced_uuid"]
+        for reference in objects["ripe-atlas-result"]["ObjectReference"]
+    }
+    assert references == {"derived-from": MEASUREMENT_UUID, "observed": objects["dns-record"]["uuid"]}
+
+
+def test_dns_errors_and_extended_errors():
+    result = _objects(_run_real("206489401"))["ripe-atlas-result"]
+    assert int(_value(result, "results-received")) == 48
+    assert int(_value(result, "probes-scheduled")) == 50
+    assert int(_value(result, "probes-reached-target")) == 46
+    assert _values(result, "response-code") == ["NOERROR: 45", "SERVFAIL: 1", "TIMEOUT: 2"]
+    # Hidden in the raw answers: decoded from the EDNS options.
+    assert _values(result, "extended-dns-error") == ["29 Synthesized: 2"]
+
+
+def test_no_dns_record_when_the_name_varies_across_probes():
+    """With macros every probe asks for a different name."""
+    assert "dns-record" not in _objects(_run_real("206489401"))
+
+
+def test_dns_against_an_authoritative_server():
+    objects = _objects(_run_real("238372721"))
+    assert _values(objects["ripe-atlas-result"], "observed-ip") == ["8.8.8.8"]
+    assert _value(objects["dns-record"], "queried-domain") == "2f093ccc.test.bunny-ping.com"
+
+
+def _synthetic_dns_results(rcode, ede_code=None):
+    """Two probes whose resolver answers with ``rcode`` and no records."""
+    options = [dns.edns.EDEOption(ede_code, "test")] if ede_code is not None else []
+    query = dns.message.make_query("blocked.example.", "A")
+    answer = dns.message.make_response(query)
+    answer.set_rcode(dns.rcode.from_text(rcode))
+    answer.use_edns(0, options=options)
+    abuf = base64.b64encode(answer.to_wire()).decode()
+    return [
+        {
+            "fw": 5080,
+            "type": "dns",
+            "msm_id": 1,
+            "prb_id": probe,
+            "timestamp": 1794797448,
+            "from": "192.0.2.%d" % probe,
+            "resultset": [
+                {
+                    "time": 1794797448,
+                    "subid": 1,
+                    "submax": 1,
+                    "dst_addr": "192.0.2.53",
+                    "af": 4,
+                    "proto": "UDP",
+                    "result": {"rt": 10.0, "size": 60, "abuf": abuf},
+                }
+            ],
+        }
+        for probe in (1, 2)
+    ]
+
+
+def test_nxdomain_everywhere_is_collected():
+    """A name that does not exist is the finding, not a failed collection."""
+    metadata = _metadata(measurement_type="dns", probes_scheduled=2)
+    metadata["query_argument"] = "blocked.example."
+    response, _, _ = _run(_query(), metadata=metadata, results=_synthetic_dns_results("NXDOMAIN"))
+    objects = _objects(response)
+    result = objects["ripe-atlas-result"]
+    assert _tag(result) == ['ripe-atlas:status="collected"']
+    assert _values(result, "response-code") == ["NXDOMAIN: 2"]
+    assert "observed-ip" not in _relations(result)
+    assert "dns-record" not in objects
+
+
+def test_blocking_resolvers_are_reported():
+    metadata = _metadata(measurement_type="dns", probes_scheduled=2)
+    metadata["query_argument"] = "blocked.example."
+    results = _synthetic_dns_results("NXDOMAIN", ede_code=15)
+    result = _objects(_run(_query(), metadata=metadata, results=results)[0])["ripe-atlas-result"]
+    assert _values(result, "extended-dns-error") == ["15 Blocked: 2"]

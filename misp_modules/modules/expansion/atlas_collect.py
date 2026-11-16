@@ -22,14 +22,16 @@ moduleinfo = {
     "logo": "",
     "requirements": [
         "A RIPE Atlas API key allowed to read non-public results.",
-        "ripe.atlas.sagan, to parse the results.",
+        "ripe.atlas.sagan and dnspython, to parse the results.",
     ],
     "features": (
         "Reads the msm-id of the enriched object, fetches the measurement status and results, and returns a new"
         " ripe-atlas-result object with the probes scheduled and reached, the IP addresses the probes measured,"
         ' an RTT summary and the raw results as an attachment. Its msm-id is tagged ripe-atlas:status="collected",'
         ' "partial" or "failed", and the object references the measurement with a derived-from relationship.'
-        " The enriched object is left untouched, so every collection adds its own result object. Only ping"
+        " For DNS measurements the result object also counts the response codes and the Extended DNS Errors"
+        " (RFC 8914) of the resolvers, and a dns-record object holds every distinct record the probes got."
+        " The enriched object is left untouched, so every collection adds its own result object. Ping and DNS"
         " measurements are supported for now."
     ),
     "references": [
@@ -37,7 +39,10 @@ moduleinfo = {
         "https://ripe-atlas-sagan.readthedocs.io/",
     ],
     "input": "A ripe-atlas-measurement object.",
-    "output": "One ripe-atlas-result object referencing the enriched measurement object.",
+    "output": (
+        "A ripe-atlas-result object referencing the enriched measurement object, plus a dns-record object"
+        " for DNS measurements."
+    ),
 }
 
 moduleconfig = ["api_key"]

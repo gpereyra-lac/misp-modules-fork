@@ -46,6 +46,23 @@
       "misp-attribute": "counter",
       "ui-priority": 0
     },
+    "query-type": {
+      "description": "DNS measurements only: the query type, such as A, AAAA, MX, NS or TXT.",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "sane_default": [
+        "A",
+        "AAAA",
+        "CNAME",
+        "MX",
+        "NS",
+        "PTR",
+        "SOA",
+        "SRV",
+        "TXT"
+      ],
+      "ui-priority": 1
+    },
     "results-url": {
       "description": "RIPE Atlas API URL of the measurement results.",
       "disable_correlation": true,
@@ -66,5 +83,5 @@
     "measurement-type"
   ],
   "uuid": "c86e8dde-012d-4296-8670-09a5b8c0b6bb",
-  "version": 6
+  "version": 7
 }

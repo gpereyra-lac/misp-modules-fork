@@ -7,15 +7,16 @@ from datetime import datetime, timezone
 from pymisp import MISPEvent
 from ripe.atlas.sagan import Result
 
+from . import objects
 from .client import AtlasError, Deadline, get_measurement, get_results
 from .config import AtlasConfigError, read_api_key
-from .objects import OBJECT_NAME, RESULT_REFERENCE_RELATIONSHIP, build_result_object
+from .dns_results import summarize_dns
 
 # Statuses after which a measurement delivers no more results.
 TERMINAL_STATUS_IDS = (4, 5, 8)  # Stopped, Forced to stop, Archived
 FAILED_STATUS_IDS = (6, 7)  # No suitable probes, Failed
 
-SUPPORTED_TYPES = ("ping",)
+SUPPORTED_TYPES = ("ping", "dns")
 
 RTT_DECIMALS = 3
 
@@ -41,7 +42,7 @@ def collection_status(status_id, results_received, probes_scheduled):
     return "partial"
 
 
-def summarize_ping(raw_results):
+def summarize_ping(raw_results, metadata=None):
     """Summarize the results of a ping measurement across all probes."""
     minimums, medians, maximums = [], [], []
     observed_ips = set()
@@ -71,14 +72,14 @@ def summarize_ping(raw_results):
     return summary
 
 
-SUMMARIZERS = {"ping": summarize_ping}
+SUMMARIZERS = {"ping": summarize_ping, "dns": summarize_dns}
 
 
 def read_measurement_object(request):
     """Return the uuid, measurement id and type of the enriched object."""
     source = request.get("object")
-    if not source or source.get("name") != OBJECT_NAME:
-        raise CollectError(f"This module runs on a {OBJECT_NAME} object.")
+    if not source or source.get("name") != objects.OBJECT_NAME:
+        raise CollectError(f"This module runs on a {objects.OBJECT_NAME} object.")
     if not source.get("uuid"):
         raise CollectError("The enriched object has no uuid.")
 
@@ -113,13 +114,13 @@ def collect(request):
     raw_results = get_results(msm_id, api_key, deadline)
     collection_time = datetime.now(tz=timezone.utc)
 
-    summary = SUMMARIZERS[measurement_type](raw_results)
+    summary = SUMMARIZERS[measurement_type](raw_results, metadata)
     summary["probes_scheduled"] = metadata.get("probes_scheduled")
 
     status = metadata.get("status") or {}
     tag_value = collection_status(status.get("id"), summary["results_received"], summary["probes_scheduled"])
 
-    result = build_result_object(
+    result = objects.build_result_object(
         msm_id,
         tag_value,
         status.get("name", "Unknown"),
@@ -127,10 +128,16 @@ def collect(request):
         summary,
         raw_results,
     )
-    result.add_reference(measurement_uuid, RESULT_REFERENCE_RELATIONSHIP)
+    result.add_reference(measurement_uuid, objects.RESULT_REFERENCE_RELATIONSHIP)
 
     event = MISPEvent()
     event.add_object(result)
+    # A dns-record needs a single queried domain: none is built when the name
+    # varied across probes or no resolver returned a record.
+    if summary.get("records") and summary.get("queried_domain"):
+        dns_record = objects.build_dns_record_object(summary["queried_domain"], summary["records"])
+        result.add_reference(dns_record.uuid, objects.OBSERVED_RELATIONSHIP)
+        event.add_object(dns_record)
     # Avoid serialization issue
     event = json.loads(event.to_json())
     return {"results": {"Object": event["Object"]}}
