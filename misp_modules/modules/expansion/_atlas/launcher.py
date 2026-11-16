@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 from pymisp import MISPEvent
 
 from .. import check_input_attribute, checking_error, standard_error_message
+from . import definitions
 from .client import AtlasError, Deadline, create_measurement
-from .config import AtlasConfig, AtlasConfigError
-from .definitions import UnsupportedTargetError, build_launch_payload, estimate_credits, target_address_family
+from .config import DEFAULT_MAX_CREDITS, DNS_DEFAULT_MAX_CREDITS, AtlasConfig, AtlasConfigError
 from .objects import REFERENCE_RELATIONSHIP, build_measurement_object
 
 REQUIRED_ATTRIBUTE_FIELDS = ("type", "uuid", "value")
@@ -20,7 +20,7 @@ def target_from_attribute(attribute, config):
         return attribute["value"]
     domain, separator, address = attribute["value"].partition("|")
     if not separator:
-        raise UnsupportedTargetError(f"Malformed domain|ip attribute: {attribute['value']}.")
+        raise definitions.UnsupportedTargetError(f"Malformed domain|ip attribute: {attribute['value']}.")
     return address if config.composite_use_ip else domain
 
 
@@ -37,7 +37,8 @@ def launch(request, measurement_type, supported_attributes, extra_fields=None):
     each measurement of the same request.
     """
     deadline = Deadline(request.get("timeout"))
-    config = AtlasConfig(request.get("config"))
+    is_dns = measurement_type == "dns"
+    config = AtlasConfig(request.get("config"), DNS_DEFAULT_MAX_CREDITS if is_dns else DEFAULT_MAX_CREDITS)
 
     attribute = request.get("attribute")
     if not attribute or not check_input_attribute(attribute, requirements=REQUIRED_ATTRIBUTE_FIELDS):
@@ -46,11 +47,14 @@ def launch(request, measurement_type, supported_attributes, extra_fields=None):
         raise ValueError("Unsupported attribute type.")
 
     target = target_from_attribute(attribute, config)
-    target_family = target_address_family(target)
-    payload = build_launch_payload(measurement_type, target, target_family, config, extra_fields)
+    if is_dns:
+        payload = definitions.build_dns_payload(target, config)
+    else:
+        target_family = definitions.target_address_family(target)
+        payload = definitions.build_launch_payload(measurement_type, target, target_family, config, extra_fields)
 
     definition_count = len(payload["definitions"])
-    credits_needed = estimate_credits(measurement_type, config.probes_requested, definition_count)
+    credits_needed = definitions.estimate_credits(measurement_type, config.probes_requested, definition_count)
     if credits_needed > config.max_credits:
         raise ValueError(
             f"This measurement would cost up to {credits_needed} credits ({definition_count} measurement(s) of"
@@ -67,10 +71,11 @@ def launch(request, measurement_type, supported_attributes, extra_fields=None):
             msm_id,
             measurement_type,
             target,
-            definition["af"],
+            None if is_dns else definition["af"],
             config.is_public,
             launch_time,
             config.probes_requested,
+            definition.get("query_type"),
         )
         measurement.add_reference(attribute["uuid"], REFERENCE_RELATIONSHIP)
         event.add_object(measurement)
@@ -90,5 +95,5 @@ def handle_launch(q, measurement_type, supported_attributes, extra_fields=None):
         return {"error": "The request is not valid JSON."}
     try:
         return launch(request, measurement_type, supported_attributes, extra_fields)
-    except (AtlasConfigError, AtlasError, UnsupportedTargetError, ValueError) as exc:
+    except (AtlasConfigError, AtlasError, definitions.UnsupportedTargetError, ValueError) as exc:
         return {"error": str(exc)}

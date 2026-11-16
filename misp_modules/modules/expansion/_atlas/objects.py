@@ -49,8 +49,13 @@ def build_measurement_object(
     is_public,
     launch_time,
     probes_requested,
+    query_type=None,
 ):
-    """Return the object describing a measurement that was just launched."""
+    """Return the object describing a measurement that was just launched.
+
+    DNS measurements carry their query type and no address family, which
+    does not limit them when the probe resolvers are used.
+    """
     measurement = MISPObject(OBJECT_NAME, standalone=False, misp_objects_path_custom=MISP_OBJECTS_PATH)
 
     identifier = measurement.add_attribute(STATUS_TAG_RELATION, value=str(msm_id))
@@ -58,7 +63,10 @@ def build_measurement_object(
 
     measurement.add_attribute("measurement-type", value=measurement_type)
     measurement.add_attribute("target", value=target)
-    measurement.add_attribute("af", value=str(address_family))
+    if address_family is not None:
+        measurement.add_attribute("af", value=str(address_family))
+    if query_type:
+        measurement.add_attribute("query-type", value=query_type)
     measurement.add_attribute("is-public", value=is_public)
     measurement.add_attribute("results-url", value=results_url(msm_id))
     measurement.add_attribute("launch-time", value=launch_time)

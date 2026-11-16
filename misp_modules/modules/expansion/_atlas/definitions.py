@@ -18,6 +18,16 @@ ONE_OFF_CREDITS_PER_RESULT = {
 # name produces one measurement per family, and both of them share the same
 # target. Without it the two objects look identical in the MISP event.
 DESCRIPTION_TEMPLATE = "MISP enrichment: {measurement_type} to {target} (IPv{address_family})"
+DNS_DESCRIPTION_TEMPLATE = "MISP enrichment: DNS {query_type} query for {target}"
+
+# With the probe resolver the family does not limit how the resolvers are
+# reached, but RIPE Atlas requires one in every definition.
+DNS_ADDRESS_FAMILY = 4
+
+# EDNS buffer size recommended since DNS Flag Day 2020. A probe sending 512
+# (the RIPE Atlas default) gets answers without an EDNS section, and then no
+# resolver can report an Extended DNS Error such as Blocked.
+DNS_UDP_PAYLOAD_SIZE = 1232
 
 
 class UnsupportedTargetError(Exception):
@@ -73,6 +83,40 @@ def build_definition(measurement_type, target, address_family, is_public, resolv
     if extra_fields:
         definition.update(extra_fields)
     return definition
+
+
+def build_dns_payload(target, config):
+    """Return the body of a DNS measurement request, asked to the probe resolvers.
+
+    One definition is built per query type, and therefore one measurement.
+    """
+    try:
+        ipaddress.ip_address(target)
+    except ValueError:
+        pass
+    else:
+        raise UnsupportedTargetError(f"DNS measurements need a name, not an IP address such as {target}.")
+    definitions = [
+        {
+            "type": "dns",
+            "af": DNS_ADDRESS_FAMILY,
+            "query_class": "IN",
+            "query_type": query_type,
+            "query_argument": target,
+            "use_probe_resolver": True,
+            "set_rd_bit": True,
+            "include_abuf": True,
+            "udp_payload_size": DNS_UDP_PAYLOAD_SIZE,
+            "description": DNS_DESCRIPTION_TEMPLATE.format(query_type=query_type, target=target),
+            "is_public": config.is_public,
+        }
+        for query_type in config.query_types
+    ]
+    return {
+        "definitions": definitions,
+        "probes": [build_probe_source(config)],
+        "is_oneoff": True,
+    }
 
 
 def build_probe_source(config):
