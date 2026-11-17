@@ -27,19 +27,21 @@ class CollectError(Exception):
     """Raised when the enriched object cannot be collected."""
 
 
-def collection_status(status_id, results_received, probes_scheduled):
+def collection_status(status_id, results_received, probes_scheduled, all_scheduled):
     """Return the tag value of a collection: collected, partial or failed.
 
     A measurement is complete once its status is terminal or once every
     scheduled probe has delivered a result. The second rule matters because a
     one-off measurement keeps the Ongoing status for minutes after its last
-    result has arrived.
+    result has arrived. It only holds once RIPE Atlas has finished assigning
+    probes: before that, probes_scheduled counts only the probes assigned so
+    far, such as 2 of 50 in measurement 239063708.
     """
     if status_id in FAILED_STATUS_IDS:
         return "failed"
     if status_id in TERMINAL_STATUS_IDS:
         return "collected" if results_received else "failed"
-    if probes_scheduled and results_received >= probes_scheduled:
+    if all_scheduled and probes_scheduled and results_received >= probes_scheduled:
         return "collected"
     return "partial"
 
@@ -120,7 +122,12 @@ def collect(request):
     summary["probes_scheduled"] = metadata.get("probes_scheduled")
 
     status = metadata.get("status") or {}
-    tag_value = collection_status(status.get("id"), summary["results_received"], summary["probes_scheduled"])
+    tag_value = collection_status(
+        status.get("id"),
+        summary["results_received"],
+        summary["probes_scheduled"],
+        metadata.get("is_all_scheduled") is True,
+    )
 
     result = objects.build_result_object(
         msm_id,

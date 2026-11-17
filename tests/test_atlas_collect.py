@@ -30,12 +30,13 @@ MSM_ID = "236530947"
 RESULTS = json.loads((Path(__file__).parent / "results_atlas_collect_ping.json").read_text())
 
 
-def _metadata(status_id=4, status_name="Stopped", probes_scheduled=4, measurement_type="ping"):
+def _metadata(status_id=4, status_name="Stopped", probes_scheduled=4, measurement_type="ping", all_scheduled=True):
     return {
         "id": int(MSM_ID),
         "type": measurement_type,
         "status": {"id": status_id, "name": status_name},
         "probes_scheduled": probes_scheduled,
+        "is_all_scheduled": all_scheduled,
     }
 
 
@@ -177,6 +178,27 @@ def test_all_probes_delivered_is_collected_while_ongoing():
     metadata = _metadata(status_id=2, status_name="Ongoing", probes_scheduled=4)
     result = _result_object(_run(_query(), metadata=metadata)[0])
     assert _tag(result) == ['ripe-atlas:status="collected"']
+
+
+def test_results_while_probes_are_still_being_assigned_is_partial():
+    """Msm 239063708: Scheduled, 2 probes assigned so far, 47 results, 50 requested."""
+    metadata = _metadata(status_id=1, status_name="Scheduled", probes_scheduled=2, all_scheduled=False)
+    response, _, _ = _run(_query(), metadata=metadata)
+    assert _tag(_result_object(response)) == ['ripe-atlas:status="partial"']
+
+
+def test_missing_assignment_flag_is_partial_while_not_terminal():
+    """Without is_all_scheduled the scheduled count cannot be trusted."""
+    metadata = _metadata(status_id=2, status_name="Ongoing", probes_scheduled=4)
+    del metadata["is_all_scheduled"]
+    response, _, _ = _run(_query(), metadata=metadata)
+    assert _tag(_result_object(response)) == ['ripe-atlas:status="partial"']
+
+
+def test_terminal_status_needs_no_assignment_flag():
+    metadata = _metadata(all_scheduled=False)
+    response, _, _ = _run(_query(), metadata=metadata)
+    assert _tag(_result_object(response)) == ['ripe-atlas:status="collected"']
 
 
 def test_missing_results_while_ongoing_is_partial():
