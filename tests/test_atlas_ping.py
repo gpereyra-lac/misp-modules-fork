@@ -147,16 +147,27 @@ def test_probes_are_worldwide_by_default():
     assert captured["payload"]["probes"] == [{"requested": 5, "type": "area", "value": "WW"}]
 
 
-def test_composite_attribute_measures_the_domain():
-    _, captured, _ = _run(_query("domain|ip", "example.org|45.33.32.156"), measurement_ids=(101, 102))
-    assert captured["payload"]["definitions"][0]["target"] == "example.org"
-
-
-def test_composite_attribute_can_measure_the_address():
-    _, captured, _ = _run(_query("domain|ip", "example.org|45.33.32.156", composite_use_ip="true"))
+def test_composite_attribute_measures_the_address():
+    """A ping can only reach an address: the domain|ip pair is measured as recorded."""
+    result, captured, _ = _run(_query("domain|ip", "example.org|45.33.32.156"))
     definitions = captured["payload"]["definitions"]
     assert len(definitions) == 1
     assert definitions[0]["target"] == "45.33.32.156"
+    assert definitions[0]["af"] == 4
+    assert definitions[0]["resolve_on_probe"] is False
+    assert _relations(result["results"]["Object"][0])["target"]["value"] == "45.33.32.156"
+
+
+def test_composite_attribute_ignores_the_old_setting():
+    """composite_use_ip is gone: a leftover value in MISP changes nothing."""
+    _, captured, _ = _run(_query("domain|ip", "example.org|45.33.32.156", composite_use_ip="false"))
+    assert captured["payload"]["definitions"][0]["target"] == "45.33.32.156"
+
+
+def test_malformed_composite_attribute_launches_nothing():
+    result, captured, _ = _run(_query("domain|ip", "example.org"))
+    assert "Malformed domain|ip" in result["error"]
+    assert "payload" not in captured
 
 
 def test_missing_acknowledgement_launches_nothing():

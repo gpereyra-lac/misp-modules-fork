@@ -6,12 +6,26 @@
       "misp-attribute": "datetime",
       "ui-priority": 1
     },
+    "dns-anomaly": {
+      "description": "DNS measurements only: signs that a resolver may have altered the answer, such as non-public addresses in the answers, resolvers that disagree on the same name, or authoritative answers from public resolvers. Clues for the analyst, not verdicts: content delivery networks also return different addresses per region.",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "multiple": true,
+      "ui-priority": 1
+    },
     "extended-dns-error": {
       "description": "DNS measurements only: Extended DNS Error codes (RFC 8914) returned by the resolvers, each with how many responses carried it, such as '15 Blocked: 3'. Resolvers use them to report filtering or blocking.",
       "disable_correlation": true,
       "misp-attribute": "text",
       "multiple": true,
       "ui-priority": 1
+    },
+    "extended-dns-error-text": {
+      "description": "DNS measurements only: the free text that came with each Extended DNS Error, with how many responses carried it, such as '15 Blocked: blocked by policy (3)'. Written by whoever runs the resolver, meant for humans (RFC 8914).",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "multiple": true,
+      "ui-priority": 0
     },
     "msm-id": {
       "description": "RIPE Atlas measurement ID the results belong to.",
@@ -20,14 +34,14 @@
       "ui-priority": 1
     },
     "observed-ip": {
-      "description": "IP addresses the probes reached (dst_addr) for ping, or got in A and AAAA answers for dns. Multiple when they differ across probes. Not an IDS indicator by default: it may be shared infrastructure such as a CDN.",
+      "description": "IP addresses the probes reached (dst_addr) for ping, got in A and AAAA answers for dns, or connected to for TLS (sslcert). Multiple when they differ across probes. Not an IDS indicator by default: it may be shared infrastructure such as a CDN.",
       "misp-attribute": "ip-dst",
       "multiple": true,
       "to_ids": false,
       "ui-priority": 1
     },
     "probes-reached-target": {
-      "description": "Number of probes that reached the target (ping: at least one reply; traceroute: destination responded; dns: a response was received; sslcert: a certificate was retrieved).",
+      "description": "Number of probes that reached the target (ping: at least one reply; traceroute: destination responded; dns: a response was received; sslcert (TLS): a certificate was retrieved).",
       "disable_correlation": true,
       "misp-attribute": "counter",
       "ui-priority": 0
@@ -64,19 +78,19 @@
       "ui-priority": 0
     },
     "rtt-max": {
-      "description": "Highest round-trip time in milliseconds: across all probes (maximum of the per-probe maximums) for ping, across all resolver responses for dns.",
+      "description": "Highest round-trip time in milliseconds: across all probes (maximum of the per-probe maximums) for ping, across all resolver responses for dns, of the time to connect (TCP) for TLS (sslcert).",
       "disable_correlation": true,
       "misp-attribute": "float",
       "ui-priority": 0
     },
     "rtt-median": {
-      "description": "Median round-trip time in milliseconds: of the per-probe medians for ping, of all resolver responses for dns.",
+      "description": "Median round-trip time in milliseconds: of the per-probe medians for ping, of all resolver responses for dns, of the time to connect (TCP) for TLS (sslcert).",
       "disable_correlation": true,
       "misp-attribute": "float",
       "ui-priority": 0
     },
     "rtt-min": {
-      "description": "Lowest round-trip time in milliseconds: across all probes (minimum of the per-probe minimums) for ping, across all resolver responses for dns.",
+      "description": "Lowest round-trip time in milliseconds: across all probes (minimum of the per-probe minimums) for ping, across all resolver responses for dns, of the time to connect (TCP) for TLS (sslcert).",
       "disable_correlation": true,
       "misp-attribute": "float",
       "ui-priority": 0
@@ -97,6 +111,27 @@
         "Archived"
       ],
       "ui-priority": 1
+    },
+    "tls-anomaly": {
+      "description": "TLS certificate measurements (sslcert) only: signs that something on the path may have answered instead of the server, such as probes getting different certificates. Clues for the analyst, not verdicts: content delivery networks may also present different certificates.",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "multiple": true,
+      "ui-priority": 1
+    },
+    "tls-certificate": {
+      "description": "TLS certificate measurements (sslcert) only: each distinct certificate the servers presented for themselves, with how many probes got it, such as 'www.example.com (sha256 ab12...): 5'. The certificates are described in x509 objects referenced from this one.",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "multiple": true,
+      "ui-priority": 1
+    },
+    "tls-error": {
+      "description": "TLS certificate measurements (sslcert) only: why probes got no certificate, with how many probes it happened to, such as 'timeout reading hello: 3' or 'TLS alert handshake_failure: 1'. The TLS client of the probes is limited (no TLS 1.3), so a failed handshake does not prove the site is down or blocked.",
+      "disable_correlation": true,
+      "misp-attribute": "text",
+      "multiple": true,
+      "ui-priority": 0
     }
   },
   "description": "Results of one collection of a RIPE Atlas measurement. A new object is created on every collection, referencing the ripe-atlas-measurement it was derived from.",
@@ -108,5 +143,5 @@
     "collection-time"
   ],
   "uuid": "3ce5f7d9-5a72-437b-998f-3d3158148377",
-  "version": 3
+  "version": 6
 }

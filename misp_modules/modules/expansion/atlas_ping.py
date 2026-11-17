@@ -31,7 +31,9 @@ moduleinfo = {
         ' measurement id, tagged ripe-atlas:status="launched". The results are collected afterwards by the'
         " atlas_collect module, which adds a separate ripe-atlas-result object. A target given as a name is"
         " resolved by each probe and measured over both IPv4 and IPv6, which creates two measurements and"
-        " therefore two objects. Measurements are private unless the allow_public setting says otherwise."
+        " therefore two objects. For a domain|ip attribute the address is measured; run the module on the domain"
+        " attribute to measure where the name resolves from each probe. Measurements are private unless the"
+        " allow_public setting says otherwise."
     ),
     "references": [
         "https://atlas.ripe.net/docs/apis/rest-api-manual/measurements/creating-measurements/",
@@ -49,7 +51,6 @@ moduleconfig = [
     "probe_source_value",
     "max_credits",
     "allow_public",
-    "composite_use_ip",
 ]
 
 

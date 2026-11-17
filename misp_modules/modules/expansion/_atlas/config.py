@@ -20,8 +20,12 @@ DEFAULT_PROBES_REQUESTED = 5
 DEFAULT_PROBE_SOURCE_TYPE = "area"
 DEFAULT_PROBE_SOURCE_VALUE = "WW"
 DEFAULT_MAX_CREDITS = 100
-# A DNS result costs 20 credits: A and AAAA from 5 probes is 200.
+# DNS and TLS certificate results cost 20 credits each: two measurements of 5 probes
+# (A and AAAA, or IPv4 and IPv6) are 200.
 DNS_DEFAULT_MAX_CREDITS = 200
+TLS_DEFAULT_MAX_CREDITS = 200
+
+DEFAULT_TLS_PORT = 443
 
 # DNS query types the launcher accepts, one measurement per type.
 DNS_QUERY_TYPES = ("A", "AAAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT")
@@ -126,9 +130,10 @@ class AtlasConfig:
         # measurement can be made public afterwards, never the other way round.
         self.is_public = _read_bool(config, "allow_public", False)
 
-        # For domain|ip attributes, measure the domain by default so that each
-        # probe resolves it and regional differences show up.
-        self.composite_use_ip = _read_bool(config, "composite_use_ip", False)
+        # Only the TLS launcher uses it.
+        self.port = _read_positive_int(config, "port", DEFAULT_TLS_PORT)
+        if self.port > 65535:
+            raise AtlasConfigError(f"Setting 'port' must be a TCP port, got {self.port}.")
 
         # Only the DNS launcher uses it: one measurement per query type.
         self.query_types = _read_query_types(config)

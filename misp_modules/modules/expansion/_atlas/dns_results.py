@@ -1,6 +1,7 @@
 """Summarize the results of a RIPE Atlas DNS measurement."""
 
 import base64
+import ipaddress
 import statistics
 from collections import Counter, defaultdict
 
@@ -11,7 +12,8 @@ from ripe.atlas.sagan import Result
 
 RTT_DECIMALS = 3
 
-# Extended DNS Error codes, RFC 8914 and the IANA registry.
+# Extended DNS Error codes: 0 to 24 from RFC 8914, the rest from the IANA
+# registry.
 EXTENDED_ERRORS = {
     0: "Other",
     1: "Unsupported DNSKEY Algorithm",
@@ -43,7 +45,13 @@ EXTENDED_ERRORS = {
     27: "Unsupported NSEC3 Iterations Value",
     28: "Unable to conform to policy",
     29: "Synthesized",
+    30: "Invalid Query Type",
 }
+
+# The EXTRA-TEXT of an Extended DNS Error is free text written by whoever
+# runs the resolver: keep it short and keep only a bounded number of them.
+EXTRA_TEXT_MAX_LENGTH = 200
+EXTRA_TEXT_MAX_VALUES = 20
 
 # Answer types kept in the dns-record object: relation and how to read the
 # value from the sagan answer.
@@ -59,6 +67,38 @@ RECORDS = {
     "TXT": ("txt-record", "data"),
 }
 ADDRESS_TYPES = ("A", "AAAA")
+
+# Public resolvers that recurse for everybody and are never authoritative
+# for the names they resolve. An authoritative answer coming from one of
+# these addresses suggests that something on the path answered in its name.
+# The public-dns-v4/v6 warninglists are not used on purpose: they list tens
+# of thousands of open resolvers found by scanning, meant to avoid flagging
+# them as indicators, while this check is only about the well-known
+# anycast services, and two of the addresses below are missing there.
+PUBLIC_RESOLVERS = frozenset(
+    [
+        "8.8.8.8",
+        "8.8.4.4",
+        "2001:4860:4860::8888",
+        "2001:4860:4860::8844",
+        "1.1.1.1",
+        "1.0.0.1",
+        "2606:4700:4700::1111",
+        "2606:4700:4700::1001",
+        "9.9.9.9",
+        "149.112.112.112",
+        "2620:fe::fe",
+        "2620:fe::9",
+        "208.67.222.222",
+        "208.67.220.220",
+        "2620:119:35::35",
+        "2620:119:53::53",
+    ]
+)
+
+# Response codes that are an answer about the name, as opposed to a failure
+# of the resolver. Only these take part in the disagreement check.
+ANSWER_CODES = ("NOERROR", "NXDOMAIN")
 
 
 def _error_label(error):
@@ -76,8 +116,20 @@ def _abuf(response):
     return data.get("abuf") or (data.get("result") or {}).get("abuf")
 
 
+def _clean_text(text):
+    """Return the EXTRA-TEXT as RIPE Atlas got it, trimmed and bounded.
+
+    RFC 8914: the text is meant for humans, not for automated parsing, and
+    may or may not end with a null byte.
+    """
+    text = (text or "").replace("\x00", "").strip()
+    if len(text) > EXTRA_TEXT_MAX_LENGTH:
+        text = text[: EXTRA_TEXT_MAX_LENGTH - 3] + "..."
+    return text
+
+
 def extended_errors(abuf):
-    """Return the Extended DNS Errors of a raw answer, as 'code name' strings.
+    """Return the Extended DNS Errors of a raw answer as (label, text) pairs.
 
     sagan reads the EDNS options but not the content of this one, so the
     answer is decoded again with dnspython.
@@ -86,12 +138,12 @@ def extended_errors(abuf):
         message = dns.message.from_wire(base64.b64decode(abuf))
     except (ValueError, dns.exception.DNSException):
         return []
-    labels = []
+    errors = []
     for option in message.options:
         if isinstance(option, dns.edns.EDEOption):
             code = int(option.code)
-            labels.append(f"{code} {EXTENDED_ERRORS.get(code, 'Unknown')}")
-    return labels
+            errors.append((f"{code} {EXTENDED_ERRORS.get(code, 'Unknown')}", _clean_text(option.text)))
+    return errors
 
 
 def _record_value(answer, attribute):
@@ -101,6 +153,13 @@ def _record_value(answer, attribute):
     if not value:
         return None
     return str(value).rstrip(".")
+
+
+def _is_public(address):
+    try:
+        return ipaddress.ip_address(address).is_global
+    except ValueError:
+        return True
 
 
 def queried_domain(metadata):
@@ -119,6 +178,38 @@ def _counts(counter):
     return [f"{label}: {count}" for label, count in counter.most_common()]
 
 
+def _plural(count, word):
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def _anomalies(non_public, outcomes, authoritative_public, query_type):
+    """Describe the signs that a resolver may have altered the answer.
+
+    They are clues for the analyst, not verdicts: RFC 8914 errors are rarely
+    sent when a resolver blocks a name, so tampering mostly shows in the
+    answers themselves.
+    """
+    anomalies = []
+    for address, count in non_public.most_common():
+        anomalies.append(f"Non-public address in answers: {address} ({_plural(count, 'response')})")
+    # Names without an address of the queried type are normal when every
+    # resolver says so; a split between resolvers is what stands out.
+    if query_type in ADDRESS_TYPES and outcomes["addresses"] and (outcomes["NXDOMAIN"] or outcomes["no records"]):
+        parts = [f"{_plural(outcomes['addresses'], 'response')} with addresses"]
+        if outcomes["NXDOMAIN"]:
+            parts.append(f"{outcomes['NXDOMAIN']} with NXDOMAIN")
+        if outcomes["no records"]:
+            parts.append(f"{outcomes['no records']} with no records")
+        anomalies.append("Resolvers disagree: " + ", ".join(parts))
+    for resolver, probes in sorted(authoritative_public.items()):
+        probe_list = ", ".join(str(probe) for probe in sorted(probes))
+        anomalies.append(
+            f"Authoritative answer from public resolver {resolver}"
+            f" ({'probe' if len(probes) == 1 else 'probes'} {probe_list})"
+        )
+    return anomalies
+
+
 def summarize_dns(raw_results, metadata=None):
     """Summarize a DNS measurement across all probes and their resolvers.
 
@@ -126,11 +217,16 @@ def summarize_dns(raw_results, metadata=None):
     several responses: response codes are counted per response, and a probe
     reached its target when at least one resolver answered.
     """
+    metadata = metadata or {}
     response_codes = Counter()
     extended = Counter()
+    extended_texts = Counter()
     records = defaultdict(set)
     observed_ips = set()
     response_times = []
+    non_public = Counter()
+    outcomes = Counter()
+    authoritative_public = defaultdict(set)
     reached = 0
     responses_received = 0
 
@@ -150,9 +246,14 @@ def summarize_dns(raw_results, metadata=None):
                 continue
             answered = True
             responses_received += 1
-            response_codes[response.abuf.header.return_code] += 1
+            header = response.abuf.header
+            response_codes[header.return_code] += 1
             if response.response_time is not None:
                 response_times.append(response.response_time)
+            if header.aa and response.destination_address in PUBLIC_RESOLVERS:
+                authoritative_public[response.destination_address].add(raw.get("prb_id"))
+
+            addresses = 0
             for answer in response.abuf.answers:
                 if answer.type not in RECORDS:
                     continue
@@ -162,9 +263,22 @@ def summarize_dns(raw_results, metadata=None):
                     continue
                 records[relation].add(value)
                 if answer.type in ADDRESS_TYPES:
+                    addresses += 1
                     observed_ips.add(value)
-            for label in extended_errors(_abuf(response)):
+                    if not _is_public(value):
+                        non_public[value] += 1
+            if header.return_code in ANSWER_CODES:
+                if addresses:
+                    outcomes["addresses"] += 1
+                elif header.return_code == "NXDOMAIN":
+                    outcomes["NXDOMAIN"] += 1
+                else:
+                    outcomes["no records"] += 1
+
+            for label, text in extended_errors(_abuf(response)):
                 extended[label] += 1
+                if text:
+                    extended_texts[f"{label}: {text}"] += 1
         reached += answered
 
     summary = {
@@ -174,6 +288,10 @@ def summarize_dns(raw_results, metadata=None):
         "observed_ips": sorted(observed_ips),
         "response_codes": _counts(response_codes),
         "extended_dns_errors": _counts(extended),
+        "extended_dns_error_texts": [
+            f"{text} ({count})" for text, count in extended_texts.most_common(EXTRA_TEXT_MAX_VALUES)
+        ],
+        "dns_anomalies": _anomalies(non_public, outcomes, authoritative_public, metadata.get("query_type")),
         "records": {relation: sorted(values) for relation, values in records.items()},
         "queried_domain": queried_domain(metadata),
     }

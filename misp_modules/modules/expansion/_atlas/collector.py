@@ -11,12 +11,14 @@ from . import objects
 from .client import AtlasError, Deadline, get_measurement, get_results
 from .config import AtlasConfigError, read_api_key
 from .dns_results import summarize_dns
+from .tls_results import summarize_tls
 
 # Statuses after which a measurement delivers no more results.
 TERMINAL_STATUS_IDS = (4, 5, 8)  # Stopped, Forced to stop, Archived
 FAILED_STATUS_IDS = (6, 7)  # No suitable probes, Failed
 
-SUPPORTED_TYPES = ("ping", "dns")
+# Measurement types as RIPE Atlas names them: sslcert is the TLS certificate one.
+SUPPORTED_TYPES = ("ping", "dns", "sslcert")
 
 RTT_DECIMALS = 3
 
@@ -72,7 +74,7 @@ def summarize_ping(raw_results, metadata=None):
     return summary
 
 
-SUMMARIZERS = {"ping": summarize_ping, "dns": summarize_dns}
+SUMMARIZERS = {"ping": summarize_ping, "dns": summarize_dns, "sslcert": summarize_tls}
 
 
 def read_measurement_object(request):
@@ -138,6 +140,10 @@ def collect(request):
         dns_record = objects.build_dns_record_object(summary["queried_domain"], summary["records"])
         result.add_reference(dns_record.uuid, objects.OBSERVED_RELATIONSHIP)
         event.add_object(dns_record)
+    for certificate in summary.get("certificates", []):
+        described = objects.build_x509_object(certificate)
+        result.add_reference(described.uuid, objects.OBSERVED_RELATIONSHIP)
+        event.add_object(described)
     # Avoid serialization issue
     event = json.loads(event.to_json())
     return {"results": {"Object": event["Object"]}}

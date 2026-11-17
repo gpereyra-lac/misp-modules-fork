@@ -17,7 +17,7 @@ RESULT_OBJECT_NAME = "ripe-atlas-result"
 RESULT_REFERENCE_RELATIONSHIP = "derived-from"
 
 # Relationship from a result object to the standard objects describing what
-# the probes saw, such as the dns-record of a DNS measurement.
+# the probes saw: the dns-record of a DNS measurement, the x509 of a TLS one.
 OBSERVED_RELATIONSHIP = "observed"
 
 # The object template is not part of misp-objects yet, so it travels with the
@@ -50,11 +50,14 @@ def build_measurement_object(
     launch_time,
     probes_requested,
     query_type=None,
+    port=None,
+    sni=None,
 ):
     """Return the object describing a measurement that was just launched.
 
     DNS measurements carry their query type and no address family, which
-    does not limit them when the probe resolvers are used.
+    does not limit them when the probe resolvers are used. TLS
+    measurements carry their port and the name sent as SNI, if any.
     """
     measurement = MISPObject(OBJECT_NAME, standalone=False, misp_objects_path_custom=MISP_OBJECTS_PATH)
 
@@ -67,6 +70,10 @@ def build_measurement_object(
         measurement.add_attribute("af", value=str(address_family))
     if query_type:
         measurement.add_attribute("query-type", value=query_type)
+    if port is not None:
+        measurement.add_attribute("port", value=port)
+    if sni:
+        measurement.add_attribute("sni", value=sni)
     measurement.add_attribute("is-public", value=is_public)
     measurement.add_attribute("results-url", value=results_url(msm_id))
     measurement.add_attribute("launch-time", value=launch_time)
@@ -105,6 +112,16 @@ def build_result_object(msm_id, collection_status, measurement_status, collectio
         result.add_attribute("response-code", value=count)
     for count in summary.get("extended_dns_errors", []):
         result.add_attribute("extended-dns-error", value=count)
+    for text in summary.get("extended_dns_error_texts", []):
+        result.add_attribute("extended-dns-error-text", value=text)
+    for anomaly in summary.get("dns_anomalies", []):
+        result.add_attribute("dns-anomaly", value=anomaly)
+    for count in summary.get("tls_certificates", []):
+        result.add_attribute("tls-certificate", value=count)
+    for count in summary.get("tls_errors", []):
+        result.add_attribute("tls-error", value=count)
+    for anomaly in summary.get("tls_anomalies", []):
+        result.add_attribute("tls-anomaly", value=anomaly)
 
     raw = json.dumps(raw_results).encode()
     result.add_attribute(
@@ -128,3 +145,32 @@ def build_dns_record_object(queried_domain, records):
         for value in values:
             record.add_attribute(relation, value=value, to_ids=False)
     return record
+
+
+def build_x509_object(certificate):
+    """Return an x509 object for a certificate the probes were presented with.
+
+    Nothing in it is an IDS indicator: the certificate may belong to a
+    legitimate service, and the analyst decides whether it is the attacker's.
+    """
+    described = MISPObject("x509", standalone=False)
+    for relation, key in (
+        ("x509-fingerprint-sha256", "sha256"),
+        ("x509-fingerprint-sha1", "sha1"),
+        ("x509-fingerprint-md5", "md5"),
+        ("serial-number", "serial_number"),
+        ("subject", "subject"),
+        ("issuer", "issuer"),
+        ("validity-not-before", "not_before"),
+        ("validity-not-after", "not_after"),
+    ):
+        if certificate.get(key):
+            described.add_attribute(relation, value=certificate[key], to_ids=False)
+    for name in certificate["dns_names"]:
+        described.add_attribute("dns_names", value=name, to_ids=False)
+    for address in certificate["ip_addresses"]:
+        described.add_attribute("ip", value=address, to_ids=False)
+    described.add_attribute("is_ca", value=certificate["is_ca"], to_ids=False)
+    described.add_attribute("self_signed", value=certificate["self_signed"], to_ids=False)
+    described.add_attribute("pem", value=certificate["pem"], to_ids=False)
+    return described

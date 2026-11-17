@@ -1,13 +1,22 @@
 """Unit tests for atlas_collect (mocked RIPE Atlas API, no network)."""
 
 import base64
+import datetime
 import json
 from pathlib import Path
 from unittest.mock import patch
 
 import dns.edns
+import dns.flags
 import dns.message
 import dns.rcode
+import dns.rdata
+import dns.rdataclass
+import dns.rdatatype
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from misp_modules.modules.expansion import atlas_collect
 
@@ -335,36 +344,63 @@ def test_dns_against_an_authoritative_server():
     assert _value(objects["dns-record"], "queried-domain") == "2f093ccc.test.bunny-ping.com"
 
 
-def _synthetic_dns_results(rcode, ede_code=None):
-    """Two probes whose resolver answers with ``rcode`` and no records."""
-    options = [dns.edns.EDEOption(ede_code, "test")] if ede_code is not None else []
+def _dns_answer(rcode="NOERROR", addresses=(), ede_code=None, ede_text="test", authoritative=False):
+    """Return the base64 answer buffer of a synthetic response for blocked.example (A)."""
     query = dns.message.make_query("blocked.example.", "A")
     answer = dns.message.make_response(query)
     answer.set_rcode(dns.rcode.from_text(rcode))
+    if authoritative:
+        answer.flags |= dns.flags.AA
+    options = [dns.edns.EDEOption(ede_code, ede_text)] if ede_code is not None else []
     answer.use_edns(0, options=options)
-    abuf = base64.b64encode(answer.to_wire()).decode()
-    return [
-        {
-            "fw": 5080,
-            "type": "dns",
-            "msm_id": 1,
-            "prb_id": probe,
-            "timestamp": 1794797448,
-            "from": "192.0.2.%d" % probe,
-            "resultset": [
-                {
-                    "time": 1794797448,
-                    "subid": 1,
-                    "submax": 1,
-                    "dst_addr": "192.0.2.53",
-                    "af": 4,
-                    "proto": "UDP",
-                    "result": {"rt": 10.0, "size": 60, "abuf": abuf},
-                }
-            ],
-        }
-        for probe in (1, 2)
-    ]
+    if addresses:
+        rrset = answer.find_rrset(
+            answer.answer, query.question[0].name, dns.rdataclass.IN, dns.rdatatype.A, create=True
+        )
+        for address in addresses:
+            rrset.add(dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.A, address), 300)
+    return base64.b64encode(answer.to_wire()).decode()
+
+
+def _dns_probe(probe, *responses):
+    """A result of ``probe`` asking its resolvers: ``responses`` are (resolver, abuf) pairs."""
+    return {
+        "fw": 5080,
+        "type": "dns",
+        "msm_id": 1,
+        "prb_id": probe,
+        "timestamp": 1794797448,
+        "from": "192.0.2.%d" % probe,
+        "resultset": [
+            {
+                "time": 1794797448,
+                "subid": index,
+                "submax": len(responses),
+                "dst_addr": resolver,
+                "af": 4,
+                "proto": "UDP",
+                "result": {"rt": 10.0, "size": 60, "abuf": abuf},
+            }
+            for index, (resolver, abuf) in enumerate(responses, start=1)
+        ],
+    }
+
+
+def _synthetic_dns_results(rcode, ede_code=None, ede_text="test"):
+    """Two probes whose resolver answers with ``rcode`` and no records."""
+    abuf = _dns_answer(rcode, ede_code=ede_code, ede_text=ede_text)
+    return [_dns_probe(probe, ("192.0.2.53", abuf)) for probe in (1, 2)]
+
+
+def _dns_metadata(probes_scheduled=2):
+    metadata = _metadata(measurement_type="dns", probes_scheduled=probes_scheduled)
+    metadata.update({"query_argument": "blocked.example.", "query_type": "A"})
+    return metadata
+
+
+def _collect_dns(results, probes_scheduled=2):
+    response, _, _ = _run(_query(), metadata=_dns_metadata(probes_scheduled), results=results)
+    return _objects(response)
 
 
 def test_nxdomain_everywhere_is_collected():
@@ -386,3 +422,198 @@ def test_blocking_resolvers_are_reported():
     results = _synthetic_dns_results("NXDOMAIN", ede_code=15)
     result = _objects(_run(_query(), metadata=metadata, results=results)[0])["ripe-atlas-result"]
     assert _values(result, "extended-dns-error") == ["15 Blocked: 2"]
+
+
+def test_extended_error_text_is_kept():
+    results = _synthetic_dns_results("NXDOMAIN", ede_code=15, ede_text="blocked by policy")
+    result = _collect_dns(results)["ripe-atlas-result"]
+    assert _values(result, "extended-dns-error-text") == ["15 Blocked: blocked by policy (2)"]
+
+
+def test_extended_error_text_is_trimmed():
+    """RFC 8914: the text may end with a null byte; long texts are cut."""
+    results = _synthetic_dns_results("NXDOMAIN", ede_code=16, ede_text="x" * 500 + "\x00")
+    text = _values(_collect_dns(results)["ripe-atlas-result"], "extended-dns-error-text")[0]
+    assert text.startswith("16 Censored: xxx")
+    assert "\x00" not in text
+    assert len(text) < 260
+
+
+def test_real_extended_error_text():
+    result = _objects(_run_real("206489401"))["ripe-atlas-result"]
+    assert _values(result, "extended-dns-error-text") == [
+        "29 Synthesized: Result synthesized from aggressive NSEC cache (RFC8198) (2)"
+    ]
+
+
+def test_authoritative_answers_from_public_resolvers():
+    """Probe 842 of msm 238373292 gets authoritative answers from 8.8.8.8 and 1.1.1.1."""
+    result = _objects(_run_real("238373292"))["ripe-atlas-result"]
+    assert _values(result, "dns-anomaly") == [
+        "Authoritative answer from public resolver 1.1.1.1 (probe 842)",
+        "Authoritative answer from public resolver 8.8.8.8 (probe 842)",
+    ]
+
+
+def test_authoritative_server_is_not_an_anomaly():
+    """Msm 238372721 asks an authoritative server directly: its answers are meant to be authoritative."""
+    assert "dns-anomaly" not in _relations(_objects(_run_real("238372721"))["ripe-atlas-result"])
+
+
+def test_non_public_addresses_in_answers():
+    abuf = _dns_answer(addresses=["127.0.0.1"])
+    results = [_dns_probe(probe, ("192.0.2.53", abuf)) for probe in (1, 2)]
+    result = _collect_dns(results)["ripe-atlas-result"]
+    assert _values(result, "dns-anomaly") == ["Non-public address in answers: 127.0.0.1 (2 responses)"]
+
+
+def test_resolvers_that_disagree():
+    results = [
+        _dns_probe(1, ("192.0.2.53", _dns_answer(addresses=["93.184.215.14"]))),
+        _dns_probe(2, ("192.0.2.53", _dns_answer(addresses=["93.184.215.14"]))),
+        _dns_probe(3, ("198.51.100.53", _dns_answer("NXDOMAIN"))),
+    ]
+    result = _collect_dns(results, probes_scheduled=3)["ripe-atlas-result"]
+    assert _values(result, "dns-anomaly") == ["Resolvers disagree: 2 responses with addresses, 1 with NXDOMAIN"]
+
+
+def test_no_records_everywhere_is_not_a_disagreement():
+    """A name without an address is normal when every resolver agrees."""
+    results = [_dns_probe(probe, ("192.0.2.53", _dns_answer())) for probe in (1, 2)]
+    assert "dns-anomaly" not in _relations(_collect_dns(results)["ripe-atlas-result"])
+
+
+def test_resolver_failures_are_not_a_disagreement():
+    results = [
+        _dns_probe(1, ("192.0.2.53", _dns_answer(addresses=["93.184.215.14"]))),
+        _dns_probe(2, ("192.0.2.53", _dns_answer("SERVFAIL"))),
+    ]
+    assert "dns-anomaly" not in _relations(_collect_dns(results)["ripe-atlas-result"])
+
+
+def _certificate(common_name, issuer=None, names=()):
+    """Return the PEM of a throwaway certificate."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    issued_by = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer or common_name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issued_by)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+    )
+    if names:
+        builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(name) for name in names]), False)
+    return builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
+
+
+def _tls_probe(probe, address="93.184.215.14", **fields):
+    result = {
+        "fw": 5130,
+        "type": "sslcert",
+        "msm_id": 1,
+        "prb_id": probe,
+        "timestamp": 1794863320,
+        "from": "192.0.2.%d" % probe,
+        "af": 4,
+        "dst_name": "www.example.com",
+        "dst_addr": address,
+        "dst_port": "443",
+    }
+    result.update(fields)
+    return result
+
+
+def _collect_tls(results):
+    metadata = _metadata(measurement_type="sslcert", probes_scheduled=len(results))
+    response, _, _ = _run(_query(), metadata=metadata, results=results)
+    return response["results"]["Object"]
+
+
+def _named(objects, name):
+    return [obj for obj in objects if obj["name"] == name]
+
+
+def test_real_tls_results():
+    """Msm 238904968: 14 of 58 probes got the same self-signed certificate."""
+    objects = _collect_tls(_real_results("238904968"))
+    result = _named(objects, "ripe-atlas-result")[0]
+    fingerprint = "b0dcefdc9fbe324cded469a5673c95a1683d9faaf50009d9ff8c42fb5ddf3632"
+    assert _tag(result) == ['ripe-atlas:status="collected"']
+    assert _value(result, "results-received") == "58"
+    assert _value(result, "probes-reached-target") == "14"
+    assert _values(result, "observed-ip") == ["153.52.140.5"]
+    assert _values(result, "tls-certificate") == [f"radar.expresshost.cloud (sha256 {fingerprint}): 14"]
+    assert _values(result, "tls-error") == ["connect: timeout: 1", "timeout reading hello: 43"]
+    assert "tls-anomaly" not in _relations(result)
+    assert _value(result, "rtt-min") == 39.012
+
+    certificates = _named(objects, "x509")
+    assert len(certificates) == 1
+    certificate = certificates[0]
+    assert _value(certificate, "x509-fingerprint-sha256") == fingerprint
+    assert _value(certificate, "serial-number") == "252043d2f32ab059790b1be1e6601be281dc2b3c"
+    assert _value(certificate, "subject") == "CN=radar.expresshost.cloud"
+    assert _value(certificate, "issuer") == "CN=radar.expresshost.cloud"
+    assert _value(certificate, "self_signed") in (True, "1")
+    assert _value(certificate, "validity-not-after").startswith("2026-11-17T21:08:35")
+    assert _value(certificate, "pem").startswith("-----BEGIN CERTIFICATE-----")
+
+
+def test_result_references_each_certificate():
+    objects = _collect_tls(_real_results("238904968"))
+    result = _named(objects, "ripe-atlas-result")[0]
+    references = {ref["referenced_uuid"]: ref["relationship_type"] for ref in result["ObjectReference"]}
+    assert references[_named(objects, "x509")[0]["uuid"]] == "observed"
+    assert references[MEASUREMENT_UUID] == "derived-from"
+
+
+def test_certificates_are_not_ids_indicators():
+    for certificate in _named(_collect_tls(_real_results("238904968")), "x509"):
+        assert not any(attribute.get("to_ids") for attribute in certificate["Attribute"])
+
+
+def test_only_the_server_certificate_of_a_chain_is_described():
+    chain = [_certificate("www.example.com", issuer="Example CA", names=["www.example.com", "example.com"])]
+    chain.append(_certificate("Example CA"))
+    objects = _collect_tls([_tls_probe(1, cert=chain, ttc=10.0), _tls_probe(2, cert=chain, ttc=30.0)])
+    certificates = _named(objects, "x509")
+    assert len(certificates) == 1
+    assert _value(certificates[0], "issuer") == "CN=Example CA"
+    assert _values(certificates[0], "dns_names") == ["example.com", "www.example.com"]
+    assert _value(certificates[0], "self_signed") in (False, "0")
+
+
+def test_probes_getting_different_certificates():
+    genuine = [_certificate("www.example.com", issuer="Example CA")]
+    forged = [_certificate("www.example.com", issuer="Filter CA")]
+    results = [_tls_probe(1, cert=genuine), _tls_probe(2, cert=genuine), _tls_probe(3, cert=forged)]
+    objects = _collect_tls(results)
+    result = _named(objects, "ripe-atlas-result")[0]
+    assert _values(result, "tls-anomaly") == ["Probes got 2 different certificates"]
+    assert len(_named(objects, "x509")) == 2
+    assert len(result["ObjectReference"]) == 3
+
+
+def test_tls_alerts_are_counted():
+    results = [
+        _tls_probe(1, alert={"level": 2, "description": 40}),
+        _tls_probe(2, alert={"level": 2, "decription": 40}),
+        _tls_probe(3, err="connect: timeout"),
+    ]
+    objects = _collect_tls(results)
+    result = _named(objects, "ripe-atlas-result")[0]
+    assert _values(result, "tls-error") == ["TLS alert handshake_failure: 2", "connect: timeout: 1"]
+    assert _value(result, "probes-reached-target") == "0"
+    assert not _named(objects, "x509")
+    assert "rtt-min" not in _relations(result)
+
+
+def test_unreadable_certificate_does_not_break_the_collection():
+    objects = _collect_tls([_tls_probe(1, cert=["not a certificate"])])
+    result = _named(objects, "ripe-atlas-result")[0]
+    assert _values(result, "tls-error") == ["unreadable certificate: 1"]

@@ -19,6 +19,9 @@ ONE_OFF_CREDITS_PER_RESULT = {
 # target. Without it the two objects look identical in the MISP event.
 DESCRIPTION_TEMPLATE = "MISP enrichment: {measurement_type} to {target} (IPv{address_family})"
 DNS_DESCRIPTION_TEMPLATE = "MISP enrichment: DNS {query_type} query for {target}"
+TLS_DESCRIPTION_TEMPLATE = "MISP enrichment: TLS certificate of {target} (IPv{address_family})"
+TLS_SNI_DESCRIPTION_TEMPLATE = "MISP enrichment: TLS certificate of {sni} at {target}"
+TLS_ADDRESS_DESCRIPTION_TEMPLATE = "MISP enrichment: TLS certificate at {target}"
 
 # With the probe resolver the family does not limit how the resolvers are
 # reached, but RIPE Atlas requires one in every definition.
@@ -149,6 +152,50 @@ def build_launch_payload(measurement_type, target, target_family, config, extra_
         )
         for family in families
     ]
+    return {
+        "definitions": definitions,
+        "probes": [build_probe_source(config)],
+        "is_oneoff": True,
+    }
+
+
+def build_tls_payload(target, sni, config):
+    """Return the body of a TLS certificate measurement request (RIPE Atlas type sslcert).
+
+    The probe sends a Server Name Indication only when the definition holds a
+    hostname, so a name is always sent when there is one:
+
+    - a name is resolved by each probe and asked for itself, over IPv4 and
+      IPv6, which creates two measurements;
+    - an address with a name (domain|ip) asks that address for that site,
+      even when the name no longer points there;
+    - an address alone gets the default certificate of the server.
+    """
+    target_family = target_address_family(target)
+    if target_family is None:
+        families = config.address_families(None)
+        description = TLS_DESCRIPTION_TEMPLATE
+        sni = target
+    elif sni:
+        families = [target_family]
+        description = TLS_SNI_DESCRIPTION_TEMPLATE
+    else:
+        families = [target_family]
+        description = TLS_ADDRESS_DESCRIPTION_TEMPLATE
+    definitions = []
+    for family in families:
+        definition = {
+            "type": "sslcert",
+            "af": family,
+            "target": target,
+            "port": config.port,
+            "description": description.format(target=target, sni=sni, address_family=family),
+            "is_public": config.is_public,
+            "resolve_on_probe": target_family is None,
+        }
+        if sni:
+            definition["hostname"] = sni
+        definitions.append(definition)
     return {
         "definitions": definitions,
         "probes": [build_probe_source(config)],
